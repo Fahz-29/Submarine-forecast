@@ -1,0 +1,12 @@
+fastapi
+gradio
+uvicorn
+pandas
+scikit-learn
+xgboost
+numpy
+python-dotenv
+tsai==0.4.0
+fastai==2.7.19
+fastcore==1.7.29
+ipykernel
