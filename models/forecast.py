@@ -33,7 +33,8 @@ class TimeSeriesForecaster:
         """
         if self.model_type in ['PatchTST', 'LSTM', 'BiLSTM', 'GRU', 'RNN']:
             X, y = self.preprocess(df, value_col)
-            self.dls = get_ts_dls(X, y, bs=32, splits=TSStandardSplit()(X))
+            splits = get_splits(y, valid_size=0.2, shuffle=False)
+            self.dls = get_ts_dls(X, y, bs=32, splits=splits)
             if self.model_type == 'PatchTST':
                 self.model = PatchTST(self.dls.vars, self.dls.len, self.dls.c)
             elif self.model_type == 'LSTM':
@@ -66,7 +67,8 @@ class TimeSeriesForecaster:
             future_steps = self.horizon
 
         if self.model_type in ['PatchTST', 'LSTM', 'BiLSTM', 'GRU', 'RNN']:
-            x_last = self.dls.items[-1][None, :]
+            device = next(self.learn.model.parameters()).device  # 👈 เอา device ที่โมเดลอยู่
+            x_last = torch.tensor(self.dls.items[-1][None, :]).to(device)  # 👈 ย้าย input ไป device เดียวกัน
             pred = self.learn.model(x_last).detach().cpu().numpy().flatten()
             pred = self.scaler.inverse_transform(pred.reshape(-1, 1)).flatten()
             return pred[:future_steps]

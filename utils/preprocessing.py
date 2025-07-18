@@ -3,34 +3,37 @@ import pandas as pd
 
 def preprocess_load_data(df_load: pd.DataFrame) -> pd.DataFrame:
     """
-    รับ DataFrame load ดิบ แปลง datetime, sort, resample 15 นาที เติม missing
+    รับ DataFrame load ดิบ แปลง datetime จาก 'd/m/yyyy', sort, resample 15 นาที เติม missing
     """
     df_load = df_load.copy()
 
-    # ลบ space รอบคอลัมน์เผื่อมีมั่ว
+    # ล้างชื่อคอลัมน์
     df_load.columns = df_load.columns.str.strip()
 
-    # รวม date + time เป็น datetime พร้อม dayfirst=True (วัน/เดือน/ปี)
-    df_load['datetime'] = pd.to_datetime(df_load['date'].astype(str) + ' ' + df_load['time'].astype(str), dayfirst=True)
+    # รวม date + time เป็น datetime — ฟอร์แมต d/m/yyyy รองรับด้วย dayfirst=True
+    datetime_str = df_load['date'].astype(str) + ' ' + df_load['time'].astype(str)
+    df_load['datetime'] = pd.to_datetime(datetime_str, dayfirst=True, errors='coerce')
 
-    # Drop คอลัมน์เดิม
+    # เช็คพวก parse ไม่ได้
+    if df_load['datetime'].isna().any():
+        raise ValueError("❌ บางแถวแปลง datetime ไม่ได้ — ตรวจ format 'date' กับ 'time' ให้ชัวร์ว่าเป็น d/m/yyyy!")
+
+    # ทิ้ง date, time เดิม
     df_load = df_load.drop(columns=['date', 'time'])
 
-    # Sort และตั้ง index เป็น datetime
+    # Sort & set index
     df_load = df_load.sort_values('datetime').set_index('datetime')
 
-    # สร้าง full range datetime ทุก 15 นาที ตั้งแต่วันแรกถึงวันสุดท้าย
-    start = df_load.index.min().normalize()
-    end = df_load.index.max().normalize() + pd.Timedelta(days=1) - pd.Timedelta(minutes=15)
+    # เตรียมช่วงเวลา 15 นาที
+    start = df_load.index.min().floor('D')
+    end = df_load.index.max().ceil('D')
     full_idx = pd.date_range(start=start, end=end, freq='15T')
 
-    # Reindex เติมช่วงเวลาทั้งหมด
+    # Reindex + fill
     df_load = df_load.reindex(full_idx)
-
-    # เติม missing ด้วย linear interpolation แล้ว forward fill / back fill อีกที
     df_load['mw'] = df_load['mw'].interpolate(method='time').fillna(method='ffill').fillna(method='bfill')
 
-    # Reset index กลับเป็นคอลัมน์ datetime
+    # Reset index
     df_load = df_load.reset_index().rename(columns={'index': 'datetime'})
 
     return df_load

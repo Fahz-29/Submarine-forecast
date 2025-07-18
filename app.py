@@ -8,7 +8,7 @@ import os
 import numpy as np
 
 from utils.preprocessing import preprocess_load_data, preprocess_temperature_data
-from utils.merge_data import merge_load_temp
+from utils.merge_data import aggregate_daily_max, merge_load_temp
 from models.forecast import TimeSeriesForecaster
 from models.regression import LoadLimitRegressor
 from utils.simulate import simulate_with_model
@@ -37,9 +37,13 @@ def forecast_ui(load_file, temp_file,
     # 2. preprocess
     df_load = preprocess_load_data(df_load_raw)
     df_temp = preprocess_temperature_data(df_temp_raw)
+    
+    print("df_load:", df_load)
+    print("df_temp:", df_temp)
 
-    # 3. merge
-    df_merged = merge_load_temp(df_load, df_temp)
+    # 3. aggregate และ merge
+    df_daily = aggregate_daily_max(df_load)              # ✅ ต้องสรุป daily ก่อน
+    df_merged = merge_load_temp(df_daily, df_temp)       # ✅ ถึงจะ merge ได้
 
     # 4. สร้างและ train forecasting model (forecast max load)
     forecast_model = TimeSeriesForecaster(model_type=forecast_model_type, horizon=forecast_horizon)
