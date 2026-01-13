@@ -2,6 +2,7 @@ fastapi
 gradio
 uvicorn
 pandas
+openpyxl
 scikit-learn
 xgboost
 numpy
@@ -10,3 +11,5 @@ tsai==0.4.0
 fastai==2.7.19
 fastcore==1.7.29
 ipykernel
+statsmodels
+prophet
