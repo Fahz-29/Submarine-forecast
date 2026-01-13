@@ -1,132 +1,83 @@
-# models/forecast.py
+# models/forecasting.py
 
 import pandas as pd
 import numpy as np
+from tsai.all import *
 from typing import Literal, Tuple
 from sklearn.preprocessing import MinMaxScaler
-from sklearn.linear_model import LinearRegression
-import warnings
-warnings.filterwarnings('ignore')
 
-ForecastModelType = Literal['linear', 'arima', 'prophet', 'exponential_smoothing']
+ForecastModelType = Literal['PatchTST', 'LSTM', 'BiLSTM', 'GRU', 'RNN', 'ARIMA', 'Prophet']
 
 class TimeSeriesForecaster:
-    """
-    Time Series Forecaster using lightweight models (no PyTorch dependency conflicts)
-    """
-    def __init__(self, model_type: ForecastModelType = 'linear', horizon: int = 7):
+    def __init__(self, model_type: ForecastModelType = 'PatchTST', horizon: int = 7):
         self.model_type = model_type
         self.horizon = horizon
         self.scaler = MinMaxScaler()
         self.model = None
-        self.ts_data = None
-        self.value_col = None
+        self.dls = None
+        self.X_cols = None
 
-    def fit(self, df: pd.DataFrame, value_col: str = 'mw_max'):
+    def preprocess(self, df: pd.DataFrame, value_col: str) -> Tuple[np.ndarray, np.ndarray]:
         """
-        Train forecast model
-        
-        Models:
-        - 'linear': Simple linear trend (fastest, stable)
-        - 'arima': ARIMA model (good for patterns)
-        - 'prophet': Facebook Prophet (robust, handles seasonality)
-        - 'exponential_smoothing': ExponentialSmoothing (simple, fast)
+        รับ dataframe และคอลัมน์เป้าหมาย แล้วแปลงให้เป็น (X, y) สำหรับ tsai
         """
-        self.ts_data = df[value_col].values.astype(np.float32)
-        self.value_col = value_col
-        
-        if self.model_type == 'linear':
-            # Linear regression on time index
-            X = np.arange(len(self.ts_data)).reshape(-1, 1)
-            y = self.ts_data
-            self.model = LinearRegression()
-            self.model.fit(X, y)
-            
-        elif self.model_type == 'arima':
+        df = df.copy()
+        df[value_col] = self.scaler.fit_transform(df[[value_col]])
+        ts = df[value_col].values.astype(np.float32)
+        X, y = SlidingWindow(window_len=self.horizon, horizon=self.horizon)(ts)
+        return X, y
+
+    def fit(self, df: pd.DataFrame, value_col: str):
+        """
+        เทรนโมเดลตาม model_type ที่เลือก
+        """
+        if self.model_type in ['PatchTST', 'LSTM', 'BiLSTM', 'GRU', 'RNN']:
+            X, y = self.preprocess(df, value_col)
+            splits = get_splits(y, valid_size=0.2, shuffle=False)
+            self.dls = get_ts_dls(X, y, bs=32, splits=splits)
+            if self.model_type == 'PatchTST':
+                self.model = PatchTST(self.dls.vars, self.dls.len, self.dls.c)
+            elif self.model_type == 'LSTM':
+                self.model = LSTM(self.dls.vars, self.dls.len, self.dls.c)
+            elif self.model_type == 'BiLSTM':
+                self.model = LSTM(self.dls.vars, self.dls.len, self.dls.c, bidirectional=True)
+            elif self.model_type == 'GRU':
+                self.model = GRU(self.dls.vars, self.dls.len, self.dls.c)
+            elif self.model_type == 'RNN':
+                self.model = RNN(self.dls.vars, self.dls.len, self.dls.c)
+            learn = Learner(self.dls, self.model, loss_func=MSELossFlat(), metrics=[mae, rmse])
+            learn.fit_one_cycle(20, 1e-3)
+            self.learn = learn
+        elif self.model_type == 'ARIMA':
             from statsmodels.tsa.arima.model import ARIMA
-            # Auto ARIMA using simple order (p=7, d=1, q=0)
-            self.model = ARIMA(self.ts_data, order=(7, 1, 0))
-            self.model = self.model.fit()
-            
-        elif self.model_type == 'prophet':
+            self.model = ARIMA(df[value_col], order=(7, 1, 0)).fit()
+        elif self.model_type == 'Prophet':
             from prophet import Prophet
-            # Prepare Prophet-compatible dataframe
-            prophet_df = pd.DataFrame({
-                'ds': df.index if isinstance(df.index, pd.DatetimeIndex) else pd.date_range(start='2024-01-01', periods=len(df)),
-                'y': self.ts_data
-            })
-            self.model = Prophet(yearly_seasonality=True, daily_seasonality=False)
+            prophet_df = df[['datetime', value_col]].rename(columns={'datetime': 'ds', value_col: 'y'})
+            self.model = Prophet()
             self.model.fit(prophet_df)
-            
-        elif self.model_type == 'exponential_smoothing':
-            from statsmodels.tsa.holtwinters import ExponentialSmoothing
-            # Simple exponential smoothing
-            self.model = ExponentialSmoothing(self.ts_data, trend='add', seasonal=None)
-            self.model = self.model.fit(optimized=True)
         else:
             raise ValueError(f"Unsupported model type: {self.model_type}")
 
     def predict(self, future_steps: int = None) -> np.ndarray:
         """
-        Generate forecast for future_steps
+        พยากรณ์ค่าข้างหน้า future_steps (หรือ horizon)
         """
         if future_steps is None:
             future_steps = self.horizon
-            
-        if self.model_type == 'linear':
-            # Simple linear extrapolation
-            X = np.arange(len(self.ts_data)).reshape(-1, 1)
-            X_future = np.arange(len(self.ts_data), len(self.ts_data) + future_steps).reshape(-1, 1)
-            pred = self.model.predict(X_future)
-            # Ensure positive values (load can't be negative)
-            pred = np.maximum(pred, 0)
-            return pred
-            
-        elif self.model_type == 'arima':
+
+        if self.model_type in ['PatchTST', 'LSTM', 'BiLSTM', 'GRU', 'RNN']:
+            device = next(self.learn.model.parameters()).device  # 👈 เอา device ที่โมเดลอยู่
+            x_last = torch.tensor(self.dls.items[-1][None, :]).to(device)  # 👈 ย้าย input ไป device เดียวกัน
+            pred = self.learn.model(x_last).detach().cpu().numpy().flatten()
+            pred = self.scaler.inverse_transform(pred.reshape(-1, 1)).flatten()
+            return pred[:future_steps]
+        elif self.model_type == 'ARIMA':
             forecast = self.model.forecast(steps=future_steps)
-            pred = forecast.values if hasattr(forecast, 'values') else forecast
-            return np.maximum(pred, 0)
-            
-        elif self.model_type == 'prophet':
+            return forecast.values if hasattr(forecast, 'values') else forecast
+        elif self.model_type == 'Prophet':
             future = self.model.make_future_dataframe(periods=future_steps)
             forecast = self.model.predict(future)
-            pred = forecast['yhat'][-future_steps:].values
-            return np.maximum(pred, 0)
-            
-        elif self.model_type == 'exponential_smoothing':
-            forecast = self.model.forecast(steps=future_steps)
-            pred = forecast.values if hasattr(forecast, 'values') else forecast
-            return np.maximum(pred, 0)
+            return forecast['yhat'][-future_steps:].values
         else:
-            raise ValueError("Model not trained")
-
-    def get_confidence_interval(self, future_steps: int = None) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        Get 95% confidence interval for forecast
-        """
-        if future_steps is None:
-            future_steps = self.horizon
-            
-        forecast = self.predict(future_steps)
-        
-        if self.model_type == 'arima':
-            # Get prediction intervals from ARIMA
-            forecast_result = self.model.get_forecast(steps=future_steps)
-            conf_int = forecast_result.conf_int(alpha=0.05)
-            lower = conf_int.iloc[:, 0].values
-            upper = conf_int.iloc[:, 1].values
-            return lower, upper
-            
-        elif self.model_type == 'prophet':
-            future = self.model.make_future_dataframe(periods=future_steps)
-            forecast_result = self.model.predict(future)
-            lower = forecast_result['yhat_lower'][-future_steps:].values
-            upper = forecast_result['yhat_upper'][-future_steps:].values
-            return lower, upper
-            
-        else:
-            # Simple confidence interval based on historical std
-            std = np.std(self.ts_data)
-            margin = 1.96 * std  # 95% CI
-            return (forecast - margin, forecast + margin)
-
+            raise ValueError("Model not trained or unsupported type")
