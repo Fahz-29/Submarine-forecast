@@ -26,7 +26,7 @@ reg_model = None
 capacity_analyzer = None
 
 # --- Model option lists ---
-forecast_models = ['PatchTST', 'LSTM', 'BiLSTM', 'GRU', 'RNN', 'ARIMA', 'Prophet']
+forecast_models = ['linear', 'arima', 'prophet', 'exponential_smoothing']
 regression_models = ['linear', 'xgb', 'mlp']
 input_types = ['📊 Excel File (4 sheets)', '📁 CSV Files (separate)']
 
