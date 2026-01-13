@@ -7,11 +7,6 @@ scikit-learn
 xgboost
 numpy
 python-dotenv
-torch==2.5.1
-torchvision==0.20.1
-tsai==0.4.0
-fastai==2.7.19
-fastcore==1.7.29
-ipykernel
+torch>=2.0.0
 statsmodels
 prophet

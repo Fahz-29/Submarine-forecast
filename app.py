@@ -26,7 +26,7 @@ reg_model = None
 capacity_analyzer = None
 
 # --- Model option lists ---
-forecast_models = ['PatchTST', 'LSTM', 'BiLSTM', 'GRU', 'RNN', 'ARIMA', 'Prophet']
+forecast_models = ['lstm', 'bilstm', 'gru', 'elm', 'transformer', 'tcn', 'arima', 'prophet', 'linear']
 regression_models = ['linear', 'xgb', 'mlp']
 input_types = ['📊 Excel File (4 sheets)', '📁 CSV Files (separate)']
 
@@ -124,6 +124,9 @@ def forecast_and_analyze_ui(input_type: str,
             forecast_model = TimeSeriesForecaster(model_type=forecast_model_type, horizon=forecast_horizon)
             forecast_model.fit(df_merged, value_col='mw_max')
             forecast_pred = forecast_model.predict(future_steps=forecast_horizon)
+            # Ensure forecast_pred is a 1D array of correct length
+            forecast_pred = np.asarray(forecast_pred).flatten()
+            assert len(forecast_pred) == forecast_horizon, f"Forecast length mismatch: {len(forecast_pred)} != {forecast_horizon}"
             
             # Validate forecast results (should be within reasonable range)
             if np.any(forecast_pred < 0) or np.any(forecast_pred > 200):
@@ -272,11 +275,12 @@ with demo:
         
         with gr.Tab("⚙️ Model Settings"):
             gr.Markdown("### ตั้งค่า Forecast & Analysis Models")
+            gr.Markdown("**PyTorch Neural Networks:** LSTM, BiLSTM, GRU, ELM, Transformer, TCN | **Statistical:** ARIMA, Prophet, Linear")
             
             with gr.Row():
                 forecast_model_type = gr.Dropdown(
                     choices=forecast_models,
-                    value='PatchTST',
+                    value='lstm',
                     label="🔮 Forecast Model"
                 )
                 regression_model_type = gr.Dropdown(
