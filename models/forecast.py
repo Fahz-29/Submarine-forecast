@@ -160,9 +160,11 @@ class TCNModel(nn.Module):
 class TimeSeriesForecaster:
     """PyTorch-based Time Series Forecaster"""
     def __init__(self, model_type: ForecastModelType = 'lstm', horizon: int = 7, 
-                 hidden_size: int = 64, learning_rate: float = 0.001, epochs: int = 50):
+                 hidden_size: int = 64, learning_rate: float = 0.001, epochs: int = 50,
+                 input_lags: int = 10):
         self.model_type = model_type.lower()
         self.horizon = horizon
+        self.input_lags = input_lags  # Number of past days to look at
         self.hidden_size = hidden_size
         self.learning_rate = learning_rate
         self.epochs = epochs
@@ -173,8 +175,10 @@ class TimeSeriesForecaster:
         self.scaler_min = None
         self.scaler_max = None
 
-    def _create_sequences(self, data: np.ndarray, window_size: int) -> Tuple[np.ndarray, np.ndarray]:
-        """Create sliding window sequences"""
+    def _create_sequences(self, data: np.ndarray, window_size: int = None) -> Tuple[np.ndarray, np.ndarray]:
+        """Create sliding window sequences using input_lags as look-back window"""
+        if window_size is None:
+            window_size = self.input_lags
         X, y = [], []
         for i in range(len(data) - window_size):
             X.append(data[i:i+window_size])
@@ -226,8 +230,8 @@ class TimeSeriesForecaster:
         # Normalize data
         normalized_data = self._normalize(self.ts_data)
         
-        # Create sequences
-        X, y = self._create_sequences(normalized_data, self.horizon)
+        # Create sequences using input_lags
+        X, y = self._create_sequences(normalized_data, window_size=self.input_lags)
         X = X.reshape(X.shape[0], X.shape[1], 1)  # (samples, window, features)
         
         # Convert to tensors
@@ -298,10 +302,10 @@ class TimeSeriesForecaster:
             
             with torch.no_grad():
                 # Iteratively predict future steps
-                current_window = normalized_data[-self.horizon:].copy()
+                current_window = normalized_data[-self.input_lags:].copy()
                 
                 for step in range(future_steps):
-                    window_reshaped = current_window.reshape(1, self.horizon, 1)
+                    window_reshaped = current_window.reshape(1, self.input_lags, 1)
                     
                     if self.model_type == 'elm':
                         window_reshaped = window_reshaped.reshape(1, -1)

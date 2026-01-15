@@ -11,6 +11,7 @@ from typing import Tuple
 from utils.preprocessing import preprocess_load_data, preprocess_temperature_data, preprocess_measurement_data
 from utils.merge_data import aggregate_daily_max, merge_load_temp, merge_with_measurements, calculate_capacity_analysis
 from utils.excel_loader import load_submarine_forecast_data
+from utils.ai_explainer import get_forecast_explanation, get_model_comparison_explanation
 from models.forecast import TimeSeriesForecaster
 from models.regression import LoadLimitRegressor, CapacityAnalyzer
 from utils.simulate import simulate_with_model
@@ -95,13 +96,18 @@ def process_csv_files(load_file, temp_file) -> Tuple[pd.DataFrame, pd.DataFrame]
     return df_merged, df_with_analysis
 
 
-def forecast_and_analyze_ui(input_type: str, 
+def forecast_and_analyze_ui(input_type: str,
+                           mode: str = 'future',
                            excel_file=None, 
                            load_file=None, 
                            temp_file=None,
-                           forecast_model_type: str = 'PatchTST',
-                           regression_model_type: str = 'xgb',
+                           forecast_model_type: str = 'lstm',
                            forecast_horizon: int = 7,
+                           input_lags: int = 10,
+                           hidden_size: int = 64,
+                           learning_rate: float = 0.001,
+                           epochs: int = 50,
+                           regression_model_type: str = 'xgb',
                            delta_temp: float = 1.0) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """
     Main UI function สำหรับ forecast และ capacity analysis
@@ -121,7 +127,14 @@ def forecast_and_analyze_ui(input_type: str,
         
         # 2. Train forecasting model
         try:
-            forecast_model = TimeSeriesForecaster(model_type=forecast_model_type, horizon=forecast_horizon)
+            forecast_model = TimeSeriesForecaster(
+                model_type=forecast_model_type, 
+                horizon=forecast_horizon,
+                input_lags=input_lags,
+                hidden_size=hidden_size,
+                learning_rate=learning_rate,
+                epochs=epochs
+            )
             forecast_model.fit(df_merged, value_col='mw_max')
             forecast_pred = forecast_model.predict(future_steps=forecast_horizon)
             # Ensure forecast_pred is a 1D array of correct length
@@ -158,6 +171,71 @@ def forecast_and_analyze_ui(input_type: str,
         df_simulated = simulate_with_model(df_merged, delta_temp=delta_temp, model=reg_model)
         
         # 6. เตรียมผลลัพธ์สำหรับแสดง
+        # Generate summary based on mode
+        if mode == 'compare':
+            # Comparison mode - compare actual vs predicted
+            actual_recent = df_merged['mw_max'].tail(forecast_horizon).values
+            
+            summary = f"""
+🔍 **Forecast Comparison Analysis**
+
+**Model Configuration:**
+- 🔮 Model: {forecast_model_type.upper()}
+- 📊 Input Lags (past days): {input_lags}
+- 📅 Forecast Horizon: {forecast_horizon}
+- 🧠 Hidden Size: {hidden_size} neurons
+- 📈 Learning Rate: {learning_rate}
+- ⏱️ Epochs: {epochs}
+
+**Performance Metrics:**
+- Average Actual Load: {actual_recent.mean():.2f} MW
+- Average Predicted Load: {forecast_pred.mean():.2f} MW
+- Min/Max Predictions: {forecast_pred.min():.2f} - {forecast_pred.max():.2f} MW
+
+**Recent Actual Load (last {forecast_horizon} periods):**
+{', '.join([f'{v:.1f}' for v in actual_recent])} MW
+
+**AI Analysis:**
+"""
+            # Get AI explanation
+            try:
+                comp_len = min(len(actual_recent), len(forecast_pred))
+                ai_explanation = get_forecast_explanation(actual_recent[:comp_len], forecast_pred[:comp_len], forecast_model_type, forecast_horizon)
+                summary += f"\n{ai_explanation}"
+            except Exception as e:
+                summary += f"\n⚠️ Could not generate AI explanation: {str(e)}"
+        
+        else:  # future mode
+            summary = f"""
+🔮 **Future Load Forecast**
+
+**Model Configuration:**
+- 🔮 Model: {forecast_model_type.upper()}
+- 📊 Input Lags (past days): {input_lags}
+- 📅 Forecast Horizon: {forecast_horizon}
+- 🧠 Hidden Size: {hidden_size} neurons
+- 📈 Learning Rate: {learning_rate}
+- ⏱️ Epochs: {epochs}
+
+**Predicted Load for Next {forecast_horizon} Periods:**
+"""
+            for i, pred in enumerate(forecast_pred, 1):
+                summary += f"\n- Period {i}: {pred:.2f} MW"
+            
+            summary += f"""
+
+**Forecast Statistics:**
+- Average: {forecast_pred.mean():.2f} MW
+- Min: {forecast_pred.min():.2f} MW
+- Max: {forecast_pred.max():.2f} MW
+- Trend: {'📈 Increasing' if forecast_pred[-1] > forecast_pred[0] else '📉 Decreasing'}
+- Standard Deviation: {forecast_pred.std():.2f} MW
+
+**Data Context:**
+- Historical Data Points: {len(df_merged)}
+- Last Actual Load: {df_merged['mw_max'].iloc[-1]:.2f} MW
+"""
+        
         # Forecast results
         forecast_df = pd.DataFrame({
             'Step': np.arange(1, forecast_horizon + 1),
@@ -273,9 +351,16 @@ with demo:
                         file_types=[".csv"]
                     )
         
-        with gr.Tab("⚙️ Model Settings"):
-            gr.Markdown("### ตั้งค่า Forecast & Analysis Models")
-            gr.Markdown("**PyTorch Neural Networks:** LSTM, BiLSTM, GRU, ELM, Transformer, TCN | **Statistical:** ARIMA, Prophet, Linear")
+        with gr.Tab("⚙️ Forecast Model Settings"):
+            gr.Markdown("### 🔮 Forecast Mode & Model Configuration")
+            
+            with gr.Row():
+                mode = gr.Radio(
+                    choices=['compare', 'future'],
+                    value='future',
+                    label="📊 Forecast Mode",
+                    info="compare: วิเคราะห์ข้อมูลจริงและข้อมูลทำนาย พร้อมคำอธิบาย AI | future: พยากรณ์อนาคต"
+                )
             
             with gr.Row():
                 forecast_model_type = gr.Dropdown(
@@ -283,19 +368,59 @@ with demo:
                     value='lstm',
                     label="🔮 Forecast Model"
                 )
+                forecast_horizon = gr.Slider(
+                    minimum=1,
+                    maximum=1000,
+                    step=1,
+                    value=7,
+                    label="📅 Forecast Horizon"
+                )
+            
+            gr.Markdown("#### ⏪ Time Series Configuration")
+            with gr.Row():
+                input_lags = gr.Slider(
+                    minimum=1,
+                    maximum=1000,
+                    step=1,
+                    value=10,
+                    label="⏳ Input Lags (how many past days to consider)"
+                )
+            
+            gr.Markdown("#### 🎛️ Neural Network Hyperparameters")
+            with gr.Row():
+                hidden_size = gr.Slider(
+                    minimum=32,
+                    maximum=256,
+                    step=32,
+                    value=64,
+                    label="🧠 Hidden Size (neurons)"
+                )
+                learning_rate = gr.Slider(
+                    minimum=0.0001,
+                    maximum=0.01,
+                    step=0.001,
+                    value=0.001,
+                    label="📈 Learning Rate"
+                )
+            
+            with gr.Row():
+                epochs = gr.Slider(
+                    minimum=5,
+                    maximum=200,
+                    step=5,
+                    value=50,
+                    label="⏱️ Training Epochs"
+                )
+        
+        with gr.Tab("⚙️ Regression Model Settings"):
+            gr.Markdown("### 📊 Regression Model Configuration")
+            gr.Markdown("Used for analyzing Load-Temperature relationship and Capacity Analysis")
+            
+            with gr.Row():
                 regression_model_type = gr.Dropdown(
                     choices=regression_models,
                     value='xgb',
                     label="📊 Regression Model"
-                )
-            
-            with gr.Row():
-                forecast_horizon = gr.Slider(
-                    minimum=1,
-                    maximum=30,
-                    step=1,
-                    value=7,
-                    label="📅 Forecast Horizon (days)"
                 )
                 delta_temp = gr.Slider(
                     minimum=-5.0,
@@ -331,9 +456,10 @@ with demo:
     run_btn.click(
         fn=forecast_and_analyze_ui,
         inputs=[
-            input_type, excel_file, load_file, temp_file,
-            forecast_model_type, regression_model_type,
-            forecast_horizon, delta_temp
+            input_type, mode, excel_file, load_file, temp_file,
+            forecast_model_type, forecast_horizon, input_lags,
+            hidden_size, learning_rate, epochs,
+            regression_model_type, delta_temp
         ],
         outputs=[summary_output, capacity_table, forecast_table]
     )
